@@ -1,45 +1,106 @@
+name: dentcare
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   app:
-    build: .
-    command: sh -c "pnpm exec prisma migrate deploy && pnpm run start:dev"
-    container_name: dentcare-app
+    build:
+      context: .
     env_file:
-      - .env.development
+      - .env.production
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@dentcare-app-postgresql:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}?schema=public
+      TRUST_PROXY_HOPS: "1"
+      SWAGGER_ENABLED: "false"
     ports:
-      - 3002:3000
-    volumes:
-      - .:/home/node/app
-      - /home/node/app/node_modules
+      - "127.0.0.1:3002:3000"
     depends_on:
       dentcare-app-postgresql:
         condition: service_healthy
-    environment:
-      NODE_ENV: development
-      DATABASE_URL: postgresql://root:root@dentcare-app-postgresql:5432/root
-      POSTGRES_HOST: dentcare-app-postgresql
-      POSTGRES_DATABASE: root
-      POSTGRES_USER: root
-      POSTGRES_PASSWORD: root
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dentcare
 
   dentcare-app-postgresql:
-    container_name: dentcare-app-db
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: root
-      POSTGRES_USER: root
-      POSTGRES_PASSWORD: root
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./scripts:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U root -d root"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 10
-    command: ["postgres", "-c", "log_statement=all"]
+      start_period: 10s
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dentcare
+
+  loki:
+    image: grafana/loki:3.7.10
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dentcare
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dentcare
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_SERVER_ROOT_URL: https://logsdentcare.axen.ao/
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3003:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - loki
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dentcare
 
 volumes:
   postgres_data:
-    driver: local
+  loki_data:
+  alloy_data:
+  grafana_data:
+
+networks:
+  dentcare:

@@ -1,0 +1,32 @@
+discovery.docker "dentcare" {
+  host = "unix:///var/run/docker.sock"
+
+  filter {
+    name = "label"
+    values = ["com.docker.compose.project=dentcare"]
+  }
+}
+
+discovery.relabel "dentcare" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "dentcare" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.dentcare.targets
+  forward_to    = [loki.write.dentcare.receiver]
+  relabel_rules = discovery.relabel.dentcare.rules
+  labels        = {environment = "production", project = "dentcare"}
+}
+
+loki.write "dentcare" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
