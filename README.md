@@ -34,11 +34,9 @@ HTTP não devem ser usados como contratos internos de domínio.
 Os ambientes usam `NODE_ENV` para escolher `.env.development` ou
 `.env.production`; não há fallback entre os ficheiros. Crie localmente o ficheiro
 correspondente ao ambiente; ficheiros `.env*` são ignorados pelo Git e não devem
-ser versionados. `pnpm start:dev` e o Docker Compose usam
-`NODE_ENV=development`; o Compose aponta a API para o PostgreSQL local e aplica
-as migrações pendentes ao iniciar. Em produção, defina `NODE_ENV=production` e
-configure as variáveis no ambiente de execução, incluindo a URL Neon. Nunca use
-a URL local em produção.
+ser versionados. `pnpm start:dev` usa `NODE_ENV=development`. O Compose de
+deployment usa `NODE_ENV=production`, carrega as variáveis da aplicação de
+`.env.production` e aplica as migrações pendentes antes de iniciar a API.
 
 Configure também `JWT_SECRET` e
 `JWT_REFRESH_SECRET` com segredos fortes e distintos no ambiente local. Não
@@ -80,16 +78,75 @@ pnpm db:seed
 pnpm start:dev
 ```
 
-Para executar migrações em produção, use
-`NODE_ENV=production pnpm exec prisma migrate deploy`.
+Para aplicar migrações no deployment Compose, use `docker compose up -d
+--build`; o entrypoint executa `prisma migrate deploy` antes de iniciar a API.
+Para executar o comando Prisma manualmente, confirme primeiro que
+`DATABASE_URL` aponta para a base de dados de destino pretendida.
 
 Para testar a ligação real ao R2, execute
 `RUN_R2_INTEGRATION_TESTS=true pnpm exec jest src/shared/infra/storage/__tests__/aws-s3.storage.int.spec.ts --runInBand`.
 O teste usa uma chave aleatória e tenta remover o objeto no fim.
 
-A API escuta em `http://localhost:3000` por padrão (`PORT` pode alterar a porta).
-Em desenvolvimento, o Swagger está disponível em `/api/doc`. No frontend,
+A API escuta na porta `3000` por padrão (`PORT` pode alterar a porta). No Compose,
+essa porta fica interna à rede Docker e é publicada em `127.0.0.1:3002` para o
+Caddy. Em desenvolvimento, o Swagger está disponível em `/api/doc`. No frontend,
 `VITE_API_URL` define a origem da API e, se omitida, usa `http://localhost:3000`.
+
+## Deployment com Docker Compose
+
+O Compose mantém a API, PostgreSQL, Loki, Alloy e Grafana em containers
+separados na mesma rede Docker. Apenas a API e o Grafana publicam portas no host,
+ambas vinculadas a `127.0.0.1`; PostgreSQL, Loki e Alloy não têm portas públicas.
+Alloy recolhe os logs dos containers do projeto, envia-os ao Loki e o Grafana
+consulta o Loki como datasource. O Loki mantém 30 dias de logs. Os dados do
+PostgreSQL, Loki e Grafana são persistidos em volumes Docker.
+
+Crie um `.env` na raiz para as variáveis usadas pelo Compose, sem o versionar:
+
+```dotenv
+POSTGRES_DB=dentcare
+POSTGRES_USER=dentcare
+POSTGRES_PASSWORD=<valor hexadecimal gerado com openssl rand -hex 32>
+GRAFANA_ADMIN_USER=admin
+GRAFANA_ADMIN_PASSWORD=<valor hexadecimal gerado com openssl rand -hex 32>
+```
+
+Use uma senha hexadecimal para o PostgreSQL, pois ela também é incorporada à
+`DATABASE_URL`. Crie `.env.production` com as variáveis e segredos da aplicação,
+incluindo `CORS_ORIGINS` com as origens HTTPS exactas do frontend e os segredos
+JWT. Não coloque credenciais no repositório.
+
+Valide e inicie a stack:
+
+```bash
+docker compose config
+docker compose up -d --build
+docker compose ps
+docker compose logs -f app
+```
+
+O container da API aguarda o PostgreSQL ficar saudável e executa
+`prisma migrate deploy` em cada arranque; se a migração falhar, a API não inicia.
+A base de dados já existente não é recriada quando os containers são
+actualizados. O dashboard do Grafana exige o utilizador e senha configurados
+nas variáveis `GRAFANA_ADMIN_USER` e `GRAFANA_ADMIN_PASSWORD`.
+
+No Caddy do servidor, encaminhe os domínios para as portas locais:
+
+```caddyfile
+apidentcare.axen.ao {
+    reverse_proxy 127.0.0.1:3002
+}
+
+logsdentcare.axen.ao {
+    reverse_proxy 127.0.0.1:3003
+}
+```
+
+O login do Grafana protege o domínio de logs; mantenha o acesso anónimo
+desactivado. Faça backups regulares do volume `postgres_data` (e do volume
+`loki_data` se a retenção dos logs for necessária). Esta stack é de servidor
+único e não substitui backups nem uma estratégia de alta disponibilidade.
 
 ## Segurança da API
 
