@@ -19,7 +19,7 @@ services:
       TRUST_PROXY_HOPS: "1"
       SWAGGER_ENABLED: "false"
     ports:
-      - "127.0.0.1:3002:3000"
+      - "127.0.0.1:3004:3000"
     depends_on:
       dentcare-app-postgresql:
         condition: service_healthy
